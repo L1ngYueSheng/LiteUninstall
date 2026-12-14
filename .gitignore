@@ -1,0 +1,13 @@
+# Runtime configuration & build outputs
+LiteUninstall.ini
+LiteUninstall.exe
+*.backup.ini
+dist/
+bin/
+obj/
+__pycache__/
+*.zip
+*.pdb
+*.log
+*.user
+*.suo

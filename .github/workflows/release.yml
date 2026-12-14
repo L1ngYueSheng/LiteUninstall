@@ -1,0 +1,39 @@
+name: Build and Release LiteUninstall
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build LiteUninstall.exe
+        shell: pwsh
+        run: |
+          .\build.ps1
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item .\LiteUninstall.exe .\dist\LiteUninstall.exe
+          $ver = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'latest' }
+          $zipName = "LiteUninstall-$ver-portable.zip"
+          Compress-Archive -Path .\dist\LiteUninstall.exe, .\使用说明.txt, .\README.md, .\LICENSE -DestinationPath ".\dist\$zipName" -Force
+          $hashes = Get-FileHash ".\dist\LiteUninstall.exe", ".\dist\$zipName" -Algorithm SHA256 |
+            ForEach-Object { "{0}  {1}" -f $_.Hash.ToLowerInvariant(), (Split-Path $_.Path -Leaf) }
+          Set-Content -Path .\dist\SHA256SUMS.txt -Value $hashes -Encoding UTF8
+
+      - name: Upload Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/LiteUninstall.exe
+            dist/LiteUninstall-*-portable.zip
+            dist/SHA256SUMS.txt
