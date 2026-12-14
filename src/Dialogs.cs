@@ -35,6 +35,7 @@ namespace LiteUninstall
         {
             Panel top = new Panel();
             top.Dock = DockStyle.Top;
+            top.Width = ClientSize.Width;
             top.Height = 48;
             top.BackColor = Color.White;
 
@@ -48,6 +49,7 @@ namespace LiteUninstall
 
             Panel bottom = new Panel();
             bottom.Dock = DockStyle.Bottom;
+            bottom.Width = ClientSize.Width;
             bottom.Height = 50;
             bottom.BackColor = Color.FromArgb(241, 245, 249);
 
@@ -97,8 +99,14 @@ namespace LiteUninstall
             Button btnClose = new Button();
             btnClose.Text = "关闭";
             btnClose.Size = new Size(88, 30);
-            btnClose.Location = new Point(536, 10);
             btnClose.DialogResult = DialogResult.OK;
+
+            MethodInvoker layoutDetailsBottom = delegate
+            {
+                btnClose.Location = new Point(bottom.ClientSize.Width - 16 - btnClose.Width, 10);
+            };
+            bottom.SizeChanged += delegate { layoutDetailsBottom(); };
+            bottom.VisibleChanged += delegate { layoutDetailsBottom(); };
 
             bottom.Controls.Add(btnOpenDir);
             bottom.Controls.Add(btnOpenReg);
@@ -108,6 +116,7 @@ namespace LiteUninstall
             Controls.Add(_txtInfo);
             Controls.Add(bottom);
             Controls.Add(top);
+            layoutDetailsBottom();
             AcceptButton = btnClose;
             CancelButton = btnClose;
         }
@@ -179,7 +188,7 @@ namespace LiteUninstall
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new Size(760, 480);
-            MinimumSize = new Size(660, 400);
+            MinimumSize = new Size(700, 400);
             Font = new Font("Microsoft YaHei UI", 9F);
             BackColor = Color.FromArgb(247, 249, 252);
             Icon = IconFactory.GetWindowIcon();
@@ -193,6 +202,7 @@ namespace LiteUninstall
         {
             Panel top = new Panel();
             top.Dock = DockStyle.Top;
+            top.Width = ClientSize.Width;
             top.Height = 52;
             top.BackColor = Color.White;
 
@@ -202,9 +212,14 @@ namespace LiteUninstall
             _lblSummary.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
             _lblSummary.ForeColor = Color.FromArgb(14, 108, 178);
             top.Controls.Add(_lblSummary);
+            top.SizeChanged += delegate
+            {
+                _lblSummary.Width = Math.Max(200, top.ClientSize.Width - 28);
+            };
 
             Panel bottom = new Panel();
             bottom.Dock = DockStyle.Bottom;
+            bottom.Width = ClientSize.Width;
             bottom.Height = 52;
             bottom.BackColor = Color.FromArgb(241, 245, 249);
 
@@ -233,22 +248,26 @@ namespace LiteUninstall
             _chkRecycleBin.Location = new Point(262, 16);
 
             _btnClean = new Button();
-            _btnClean.Text = "清理选中残留";
+            _btnClean.Text = "删除选中残留";
             _btnClean.BackColor = Color.FromArgb(14, 108, 178);
             _btnClean.ForeColor = Color.White;
             _btnClean.FlatStyle = FlatStyle.Flat;
             _btnClean.FlatAppearance.BorderSize = 0;
             _btnClean.Size = new Size(116, 30);
-            _btnClean.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _btnClean.Location = new Point(536, 11);
             _btnClean.Click += OnCleanClick;
 
             _btnClose = new Button();
             _btnClose.Text = "关闭";
             _btnClose.Size = new Size(84, 30);
-            _btnClose.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _btnClose.Location = new Point(660, 11);
             _btnClose.Click += delegate { Close(); };
+
+            MethodInvoker layoutBottom = delegate
+            {
+                _btnClose.Location = new Point(bottom.ClientSize.Width - 14 - _btnClose.Width, 11);
+                _btnClean.Location = new Point(_btnClose.Left - 8 - _btnClean.Width, 11);
+            };
+            bottom.SizeChanged += delegate { layoutBottom(); };
+            bottom.VisibleChanged += delegate { layoutBottom(); };
 
             bottom.Controls.Add(_btnSelectAll);
             bottom.Controls.Add(_btnSelectNone);
@@ -275,6 +294,7 @@ namespace LiteUninstall
             Controls.Add(_list);
             Controls.Add(bottom);
             Controls.Add(top);
+            layoutBottom();
         }
 
         private void PopulateItems()
@@ -537,6 +557,7 @@ namespace LiteUninstall
         {
             Panel bottom = new Panel();
             bottom.Dock = DockStyle.Bottom;
+            bottom.Width = ClientSize.Width;
             bottom.Height = 46;
             bottom.BackColor = Color.FromArgb(241, 245, 249);
 
@@ -557,9 +578,14 @@ namespace LiteUninstall
             Button btnClose = new Button();
             btnClose.Text = "关闭";
             btnClose.Size = new Size(84, 28);
-            btnClose.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            btnClose.Location = new Point(622, 9);
             btnClose.DialogResult = DialogResult.OK;
+
+            MethodInvoker layoutHistoryBottom = delegate
+            {
+                btnClose.Location = new Point(bottom.ClientSize.Width - 14 - btnClose.Width, 9);
+            };
+            bottom.SizeChanged += delegate { layoutHistoryBottom(); };
+            bottom.VisibleChanged += delegate { layoutHistoryBottom(); };
 
             bottom.Controls.Add(btnClear);
             bottom.Controls.Add(btnClose);
@@ -577,6 +603,7 @@ namespace LiteUninstall
 
             Controls.Add(_list);
             Controls.Add(bottom);
+            layoutHistoryBottom();
             AcceptButton = btnClose;
             CancelButton = btnClose;
         }

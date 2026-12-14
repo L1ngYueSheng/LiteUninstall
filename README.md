@@ -5,7 +5,7 @@
 ## 下载使用（绿色免安装）
 
 - **单文件直链下载**：[LiteUninstall.exe](https://github.com/L1ngYueSheng/LiteUninstall/releases/latest/download/LiteUninstall.exe)
-- **便携压缩包**：[LiteUninstall-v1.0.0-portable.zip](https://github.com/L1ngYueSheng/LiteUninstall/releases/latest/download/LiteUninstall-v1.0.0-portable.zip)
+- **便携压缩包**：[LiteUninstall-v1.0.1-portable.zip](https://github.com/L1ngYueSheng/LiteUninstall/releases/latest/download/LiteUninstall-v1.0.1-portable.zip)
 - **全部发行版（Releases）**：https://github.com/L1ngYueSheng/LiteUninstall/releases
 
 ---
