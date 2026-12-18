@@ -18,6 +18,7 @@ namespace LiteUninstall
         internal const ushort FOF_NOCONFIRMATION = 0x0010;
         internal const ushort FOF_ALLOWUNDO = 0x0040;
         internal const ushort FOF_NOERRORUI = 0x0400;
+        internal const ushort FOF_WANTNUKEWARNING = 0x4000;
 
         internal const int ATTACH_PARENT_PROCESS = -1;
 
@@ -227,14 +228,33 @@ namespace LiteUninstall
             {
                 return false;
             }
-            string fullPath = path.TrimEnd('\\');
-            if (fullPath.Length == 0)
+            string expanded = Environment.ExpandEnvironmentVariables(path.Trim());
+            if (expanded.IndexOf('*') >= 0 || expanded.IndexOf('?') >= 0 ||
+                expanded.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                expanded.StartsWith(@"\\.\", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(expanded).TrimEnd('\\');
+                if (fullPath.Length == 2 && fullPath[1] == ':')
+                {
+                    fullPath += "\\";
+                }
+            }
+            catch
+            {
+                return false;
+            }
+            if (fullPath.Length <= 3 || fullPath.Length >= 260)
             {
                 return false;
             }
             // SHFileOperationW requires double null termination on pFrom
             string doubleNullPath = fullPath + "\0\0";
-            ushort flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+            ushort flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
 
             try
             {

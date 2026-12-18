@@ -10,38 +10,55 @@ namespace LiteUninstall
     internal static class ConfigStore
     {
         private const int MaxHistoryCount = 50;
+        private static readonly object _syncLock = new object();
+        private static string _cachedConfigPath;
+        private static bool? _cachedIsAdmin;
 
         public static string GetConfigFilePath()
         {
-            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-            string portablePath = Path.Combine(exeDir, "LiteUninstall.ini");
-            if (File.Exists(portablePath))
+            lock (_syncLock)
             {
-                if (CanWriteToFile(portablePath))
+                if (!string.IsNullOrEmpty(_cachedConfigPath))
                 {
-                    return portablePath;
+                    return _cachedConfigPath;
                 }
-            }
-            else if (CanWriteToDirectory(exeDir))
-            {
-                return portablePath;
-            }
 
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string appDir = Path.Combine(localAppData, "LiteUninstall");
-            if (!Directory.Exists(appDir))
-            {
-                Directory.CreateDirectory(appDir);
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string portablePath = Path.Combine(exeDir, "LiteUninstall.ini");
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string appDir = Path.Combine(localAppData, "LiteUninstall");
+                string localPath = Path.Combine(appDir, "LiteUninstall.ini");
+
+                if (File.Exists(portablePath))
+                {
+                    bool accessDenied;
+                    if (CanWriteToFile(portablePath, out accessDenied) || !accessDenied)
+                    {
+                        _cachedConfigPath = portablePath;
+                        return _cachedConfigPath;
+                    }
+                }
+                else if (!File.Exists(localPath) && CanWriteToDirectory(exeDir))
+                {
+                    _cachedConfigPath = portablePath;
+                    return _cachedConfigPath;
+                }
+
+                if (!Directory.Exists(appDir))
+                {
+                    Directory.CreateDirectory(appDir);
+                }
+                _cachedConfigPath = localPath;
+                return _cachedConfigPath;
             }
-            return Path.Combine(appDir, "LiteUninstall.ini");
         }
 
         private static bool CanWriteToDirectory(string dir)
         {
             try
             {
-                string probe = Path.Combine(dir, ".liteuninstall_write_probe_" + Process.GetCurrentProcess().Id.ToString());
-                using (FileStream fs = new FileStream(probe, FileMode.Create, FileAccess.Write, FileShare.None))
+                string probe = Path.Combine(dir, ".liteuninstall_write_probe_" + Guid.NewGuid().ToString("N"));
+                using (FileStream fs = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     fs.WriteByte(0x20);
                 }
@@ -54,14 +71,20 @@ namespace LiteUninstall
             }
         }
 
-        private static bool CanWriteToFile(string filePath)
+        private static bool CanWriteToFile(string filePath, out bool accessDenied)
         {
+            accessDenied = false;
             try
             {
-                using (FileStream fs = new FileStream(filePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
+                using (FileStream fs = new FileStream(filePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
                 {
                     return fs.CanWrite;
                 }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                accessDenied = true;
+                return false;
             }
             catch
             {
@@ -74,16 +97,19 @@ namespace LiteUninstall
             AppConfig config = new AppConfig();
             string path = GetConfigFilePath();
 
-            if (File.Exists(path))
+            lock (_syncLock)
             {
-                try
+                if (File.Exists(path))
                 {
-                    string[] lines = File.ReadAllLines(path, Encoding.UTF8);
-                    ParseIniLines(lines, config);
-                }
-                catch
-                {
-                    // Fallback to defaults on parse error
+                    try
+                    {
+                        string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                        ParseIniLines(lines, config);
+                    }
+                    catch
+                    {
+                        // Fallback to defaults on parse error
+                    }
                 }
             }
 
@@ -97,50 +123,73 @@ namespace LiteUninstall
                 return;
             }
 
-            try
+            lock (_syncLock)
             {
-                StringBuilder sb = new StringBuilder(2048);
-                sb.AppendLine("; LiteUninstall UTF-8 Configuration");
-                sb.AppendLine("[Settings]");
-                sb.AppendLine("AutoScanLeftoversAfterUninstall=" + BoolToStr(config.AutoScanLeftoversAfterUninstall));
-                sb.AppendLine("MoveLeftoversToRecycleBin=" + BoolToStr(config.MoveLeftoversToRecycleBin));
-                sb.AppendLine("ShowSystemComponents=" + BoolToStr(config.ShowSystemComponents));
-                sb.AppendLine("CloseToTray=" + BoolToStr(config.CloseToTray));
-                sb.AppendLine("ShowTrayNotifications=" + BoolToStr(config.ShowTrayNotifications));
-                sb.AppendLine();
+                try
+                {
+                    StringBuilder sb = new StringBuilder(2048);
+                    sb.AppendLine("; LiteUninstall UTF-8 Configuration");
+                    sb.AppendLine("[Settings]");
+                    sb.AppendLine("AutoScanLeftoversAfterUninstall=" + BoolToStr(config.AutoScanLeftoversAfterUninstall));
+                    sb.AppendLine("MoveLeftoversToRecycleBin=" + BoolToStr(config.MoveLeftoversToRecycleBin));
+                    sb.AppendLine("ShowSystemComponents=" + BoolToStr(config.ShowSystemComponents));
+                    sb.AppendLine("CloseToTray=" + BoolToStr(config.CloseToTray));
+                    sb.AppendLine("ShowTrayNotifications=" + BoolToStr(config.ShowTrayNotifications));
+                    sb.AppendLine();
 
-                sb.AppendLine("[History]");
-                int start = 0;
-                if (config.History.Count > MaxHistoryCount)
-                {
-                    start = config.History.Count - MaxHistoryCount;
-                }
-                int idx = 0;
-                for (int i = start; i < config.History.Count; i++)
-                {
-                    OperationHistoryItem item = config.History[i];
-                    string packed = string.Format(
-                        "{0}\t{1}\t{2}\t{3}",
-                        EscapeValue(item.TimeText),
-                        EscapeValue(item.Action),
-                        EscapeValue(item.AppName),
-                        EscapeValue(item.Detail)
-                    );
-                    sb.AppendLine("Item" + idx.ToString() + "=" + packed);
-                    idx++;
-                }
+                    sb.AppendLine("[History]");
+                    int start = 0;
+                    if (config.History.Count > MaxHistoryCount)
+                    {
+                        start = config.History.Count - MaxHistoryCount;
+                    }
+                    int idx = 0;
+                    for (int i = start; i < config.History.Count; i++)
+                    {
+                        OperationHistoryItem item = config.History[i];
+                        string packed = string.Format(
+                            "{0}\t{1}\t{2}\t{3}",
+                            EscapeValue(item.TimeText),
+                            EscapeValue(item.Action),
+                            EscapeValue(item.AppName),
+                            EscapeValue(item.Detail)
+                        );
+                        sb.AppendLine("Item" + idx.ToString() + "=" + packed);
+                        idx++;
+                    }
 
-                string path = GetConfigFilePath();
-                string dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                {
-                    Directory.CreateDirectory(dir);
+                    string path = GetConfigFilePath();
+                    string dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+
+                    string tempPath = path + ".tmp." + Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        File.WriteAllText(tempPath, sb.ToString(), new UTF8Encoding(false));
+                        if (File.Exists(path))
+                        {
+                            File.Replace(tempPath, path, null, true);
+                        }
+                        else
+                        {
+                            File.Move(tempPath, path);
+                        }
+                    }
+                    finally
+                    {
+                        if (File.Exists(tempPath))
+                        {
+                            try { File.Delete(tempPath); } catch { }
+                        }
+                    }
                 }
-                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
-            }
-            catch
-            {
-                // Ignore config persistence failures
+                catch
+                {
+                    // Ignore config persistence failures
+                }
             }
         }
 
@@ -231,20 +280,31 @@ namespace LiteUninstall
             item.Action = action ?? string.Empty;
             item.AppName = appName ?? string.Empty;
             item.Detail = detail ?? string.Empty;
-            config.History.Add(item);
-            if (config.History.Count > MaxHistoryCount)
+            lock (_syncLock)
             {
-                config.History.RemoveRange(0, config.History.Count - MaxHistoryCount);
+                config.History.Add(item);
+                if (config.History.Count > MaxHistoryCount)
+                {
+                    config.History.RemoveRange(0, config.History.Count - MaxHistoryCount);
+                }
             }
         }
 
         public static bool IsAdministrator()
         {
+            if (_cachedIsAdmin.HasValue)
+            {
+                return _cachedIsAdmin.Value;
+            }
             try
             {
-                WindowsIdentity id = WindowsIdentity.GetCurrent();
-                WindowsPrincipal principal = new WindowsPrincipal(id);
-                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    WindowsPrincipal principal = new WindowsPrincipal(id);
+                    bool res = principal.IsInRole(WindowsBuiltInRole.Administrator);
+                    _cachedIsAdmin = res;
+                    return res;
+                }
             }
             catch
             {
@@ -256,13 +316,19 @@ namespace LiteUninstall
         {
             try
             {
+                string combinedArgs = string.IsNullOrEmpty(extraArgs) ? "--elevated-wait" : (extraArgs.Trim() + " --elevated-wait");
                 ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = Process.GetCurrentProcess().MainModule.FileName;
-                psi.Arguments = extraArgs ?? string.Empty;
+                using (Process cur = Process.GetCurrentProcess())
+                {
+                    psi.FileName = cur.MainModule.FileName;
+                }
+                psi.Arguments = combinedArgs;
                 psi.Verb = "runas";
                 psi.UseShellExecute = true;
-                Process.Start(psi);
-                return true;
+                using (Process started = Process.Start(psi))
+                {
+                    return started != null;
+                }
             }
             catch
             {

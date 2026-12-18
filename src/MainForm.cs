@@ -640,7 +640,16 @@ namespace LiteUninstall
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Stopwatch sw = Stopwatch.StartNew();
-                List<InstalledApp> scanned = AppScanner.ScanAll(includeSystem);
+                List<InstalledApp> scanned = null;
+                string scanErr = null;
+                try
+                {
+                    scanned = AppScanner.ScanAll(includeSystem);
+                }
+                catch (Exception ex)
+                {
+                    scanErr = ex.Message;
+                }
                 sw.Stop();
                 long elapsed = sw.ElapsedMilliseconds;
 
@@ -654,12 +663,19 @@ namespace LiteUninstall
                             {
                                 return;
                             }
-                            _allApps = scanned;
+                            if (scanned != null)
+                            {
+                                _allApps = scanned;
+                                PopulateAppList();
+                            }
                             _lastScanElapsedMs = elapsed;
                             _isScanning = false;
                             _btnRefresh.Enabled = true;
                             UpdateHeaderSummary();
-                            PopulateAppList();
+                            if (!string.IsNullOrEmpty(scanErr))
+                            {
+                                _lblStatus.Text = "扫描出错：" + scanErr;
+                            }
                             _appContext.TrimMemory();
                             UpdateMemoryAndAdminBanner();
                         });
@@ -928,7 +944,7 @@ namespace LiteUninstall
             bool disallowUninstall = app != null && app.IsNonRemovable;
             _btnUninstall.Enabled = !disallowUninstall;
             _btnForceUninstall.Enabled = !disallowUninstall;
-            _btnScanLeftovers.Enabled = true;
+            _btnScanLeftovers.Enabled = !disallowUninstall;
         }
 
         private void OnContextMenuOpening(object sender, System.ComponentModel.CancelEventArgs e)
@@ -943,6 +959,7 @@ namespace LiteUninstall
             _miUninstall.Enabled = !app.IsNonRemovable;
             _miQuietUninstall.Enabled = app.HasQuietUninstall && !app.IsNonRemovable;
             _miForceUninstall.Enabled = !app.IsNonRemovable;
+            _miScanLeftovers.Enabled = !app.IsNonRemovable;
             _miRemoveEntry.Enabled = app.Category != AppCategory.StoreUwp;
             _miOpenDir.Enabled = !string.IsNullOrEmpty(app.InstallLocation) && Directory.Exists(app.InstallLocation);
             _miOpenReg.Enabled = !string.IsNullOrEmpty(app.RegistryFullPath);
@@ -982,9 +999,22 @@ namespace LiteUninstall
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                bool cancelled;
-                string err;
-                bool ok = AppScanner.RunUninstall(app, quiet, out cancelled, out err);
+                bool cancelled = false;
+                string err = string.Empty;
+                bool ok = false;
+                bool stillRegistered = false;
+                try
+                {
+                    ok = AppScanner.RunUninstall(app, quiet, out cancelled, out err);
+                    if (ok && app.Category != AppCategory.StoreUwp)
+                    {
+                        stillRegistered = AppScanner.IsStillRegistered(app);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = ex.Message;
+                }
 
                 try
                 {
@@ -1023,7 +1053,12 @@ namespace LiteUninstall
                             ConfigStore.AppendHistory(_config, actionLabel, app.DisplayName, app.CategoryLabel);
                             ConfigStore.Save(_config);
 
-                            if (_config.AutoScanLeftoversAfterUninstall)
+                            if (stillRegistered)
+                            {
+                                _lblStatus.Text = "卸载向导已返回，但“" + app.DisplayName + "”仍处于已安装状态（可能正在后台执行）。如需强制清理可点击「扫残留」。";
+                                RefreshAppsAsync();
+                            }
+                            else if (_config.AutoScanLeftoversAfterUninstall)
                             {
                                 PerformScanLeftovers(app, false);
                             }
@@ -1072,7 +1107,7 @@ namespace LiteUninstall
 
         private void PerformScanLeftovers(InstalledApp app, bool forceIncludeUninstallKey)
         {
-            if (app == null)
+            if (app == null || app.IsNonRemovable)
             {
                 return;
             }
@@ -1083,31 +1118,40 @@ namespace LiteUninstall
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                List<LeftoverItem> leftovers = LeftoverScanner.ScanLeftovers(
-                    app,
-                    forceIncludeUninstallKey,
-                    CancellationToken.None,
-                    delegate(string progress)
-                    {
-                        try
+                List<LeftoverItem> leftovers = new List<LeftoverItem>();
+                string scanErr = null;
+                try
+                {
+                    leftovers = LeftoverScanner.ScanLeftovers(
+                        app,
+                        forceIncludeUninstallKey,
+                        CancellationToken.None,
+                        delegate(string progress)
                         {
-                            if (!IsDisposed && IsHandleCreated)
+                            try
                             {
-                                BeginInvoke((MethodInvoker)delegate
+                                if (!IsDisposed && IsHandleCreated)
                                 {
-                                    if (!IsDisposed)
+                                    BeginInvoke((MethodInvoker)delegate
                                     {
-                                        _lblStatus.Text = progress;
-                                    }
-                                });
+                                        if (!IsDisposed)
+                                        {
+                                            _lblStatus.Text = progress;
+                                        }
+                                    });
+                                }
+                            }
+                            catch
+                            {
+                                // Ignore UI marshaling errors
                             }
                         }
-                        catch
-                        {
-                            // Ignore UI marshaling errors
-                        }
-                    }
-                );
+                    );
+                }
+                catch (Exception ex)
+                {
+                    scanErr = ex.Message;
+                }
 
                 try
                 {
@@ -1121,6 +1165,12 @@ namespace LiteUninstall
                             }
                             UseWaitCursor = false;
                             Enabled = true;
+
+                            if (!string.IsNullOrEmpty(scanErr))
+                            {
+                                MessageBox.Show("扫描残留出错：" + scanErr, "LiteUninstall 提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                return;
+                            }
 
                             if (leftovers.Count == 0)
                             {

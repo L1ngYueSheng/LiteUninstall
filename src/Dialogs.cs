@@ -440,35 +440,47 @@ namespace LiteUninstall
             _btnClean.Enabled = false;
             _btnSelectAll.Enabled = false;
             _btnSelectNone.Enabled = false;
+            _btnLocate.Enabled = false;
+            _chkRecycleBin.Enabled = false;
+            _list.Enabled = false;
             _btnClose.Enabled = false;
             _lblSummary.Text = "正在安全清理残留，请稍候...";
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                CleanLeftoverSummary summary = LeftoverScanner.CleanLeftovers(
-                    toClean,
-                    useRecycle,
-                    delegate(string msg)
-                    {
-                        try
+                CleanLeftoverSummary summary = null;
+                string cleanErr = null;
+                try
+                {
+                    summary = LeftoverScanner.CleanLeftovers(
+                        toClean,
+                        useRecycle,
+                        delegate(string msg)
                         {
-                            if (!IsDisposed && IsHandleCreated)
+                            try
                             {
-                                BeginInvoke((MethodInvoker)delegate
+                                if (!IsDisposed && IsHandleCreated)
                                 {
-                                    if (!IsDisposed)
+                                    BeginInvoke((MethodInvoker)delegate
                                     {
-                                        _lblSummary.Text = msg;
-                                    }
-                                });
+                                        if (!IsDisposed)
+                                        {
+                                            _lblSummary.Text = msg;
+                                        }
+                                    });
+                                }
+                            }
+                            catch
+                            {
+                                // Ignore UI marshaling errors on close
                             }
                         }
-                        catch
-                        {
-                            // Ignore UI marshaling errors on close
-                        }
-                    }
-                );
+                    );
+                }
+                catch (Exception ex)
+                {
+                    cleanErr = ex.Message;
+                }
 
                 try
                 {
@@ -480,9 +492,27 @@ namespace LiteUninstall
                             {
                                 return;
                             }
-                            CleanedSummary = summary;
                             _isCleaning = false;
                             _btnClose.Enabled = true;
+                            _btnLocate.Enabled = true;
+                            _chkRecycleBin.Enabled = true;
+                            _list.Enabled = true;
+                            _btnSelectAll.Enabled = true;
+                            _btnSelectNone.Enabled = true;
+
+                            if (summary == null)
+                            {
+                                MessageBox.Show(
+                                    "清理过程出现异常：" + (cleanErr ?? "未知错误"),
+                                    "LiteUninstall 提示",
+                                    MessageBoxButtons.OK,
+                                    MessageBoxIcon.Warning
+                                );
+                                UpdateSummaryBanner();
+                                return;
+                            }
+
+                            CleanedSummary = summary;
 
                             StringBuilder msg = new StringBuilder();
                             msg.AppendFormat("清理完成！\n\n");

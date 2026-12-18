@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using Microsoft.Win32;
 
@@ -376,8 +377,10 @@ namespace LiteUninstall
                 using (XmlReader xr = XmlReader.Create(fs, settings))
                 {
                     bool inProperties = false;
-                    while (xr.Read())
+                    bool hasNode = xr.Read();
+                    while (hasNode)
                     {
+                        bool advance = true;
                         if (xr.NodeType == XmlNodeType.Element)
                         {
                             string local = xr.LocalName;
@@ -396,6 +399,7 @@ namespace LiteUninstall
                             else if (inProperties && local == "Framework")
                             {
                                 string val = xr.ReadElementContentAsString();
+                                advance = false;
                                 if (string.Equals(val.Trim(), "true", StringComparison.OrdinalIgnoreCase))
                                 {
                                     isFramework = true;
@@ -404,6 +408,7 @@ namespace LiteUninstall
                             else if (inProperties && local == "ResourcePackage")
                             {
                                 string val = xr.ReadElementContentAsString();
+                                advance = false;
                                 if (string.Equals(val.Trim(), "true", StringComparison.OrdinalIgnoreCase))
                                 {
                                     isResourcePackage = true;
@@ -412,14 +417,17 @@ namespace LiteUninstall
                             else if (inProperties && local == "DisplayName")
                             {
                                 propDisplayName = xr.ReadElementContentAsString().Trim();
+                                advance = false;
                             }
                             else if (inProperties && local == "PublisherDisplayName")
                             {
                                 propPublisher = xr.ReadElementContentAsString().Trim();
+                                advance = false;
                             }
                             else if (inProperties && local == "Logo")
                             {
                                 propLogo = xr.ReadElementContentAsString().Trim();
+                                advance = false;
                             }
                             else if (local == "VisualElements")
                             {
@@ -438,6 +446,15 @@ namespace LiteUninstall
                         else if (xr.NodeType == XmlNodeType.EndElement && xr.LocalName == "Properties")
                         {
                             inProperties = false;
+                        }
+
+                        if (advance)
+                        {
+                            hasNode = xr.Read();
+                        }
+                        else
+                        {
+                            hasNode = !xr.EOF;
                         }
                     }
                 }
@@ -663,28 +680,28 @@ namespace LiteUninstall
                 return RunUwpUninstall(app, out errorMessage);
             }
 
-            string fileName;
-            string arguments;
-            if (!CommandLineParser.BuildUninstallCommand(app, quiet, out fileName, out arguments))
-            {
-                errorMessage = "该程序未提供有效的卸载命令，可尝试使用“强制卸载”清理残留。";
-                return false;
-            }
-
-            if (!File.Exists(fileName))
-            {
-                // Re-try resolving in case it is bare name
-                string resolved = CommandLineParser.ResolveExecutablePath(fileName);
-                if (!File.Exists(resolved))
-                {
-                    errorMessage = "找不到卸载程序文件：" + fileName + "\n可使用“强制卸载”直接扫描并清理残留文件与注册表。";
-                    return false;
-                }
-                fileName = resolved;
-            }
-
             try
             {
+                string fileName;
+                string arguments;
+                if (!CommandLineParser.BuildUninstallCommand(app, quiet, out fileName, out arguments))
+                {
+                    errorMessage = "该程序未提供有效的卸载命令，可尝试使用“强制卸载”清理残留。";
+                    return false;
+                }
+
+                if (!File.Exists(fileName))
+                {
+                    // Re-try resolving in case it is bare name
+                    string resolved = CommandLineParser.ResolveExecutablePath(fileName);
+                    if (!File.Exists(resolved))
+                    {
+                        errorMessage = "找不到卸载程序文件：" + fileName + "\n可使用“强制卸载”直接扫描并清理残留文件与注册表。";
+                        return false;
+                    }
+                    fileName = resolved;
+                }
+
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = fileName;
                 psi.Arguments = arguments;
@@ -695,10 +712,14 @@ namespace LiteUninstall
                     if (proc != null)
                     {
                         proc.WaitForExit();
-                        // Windows Installer user cancel code is 1602
                         if (proc.ExitCode == 1602)
                         {
                             cancelledByUser = true;
+                            return false;
+                        }
+                        if (proc.ExitCode != 0 && proc.ExitCode != 3010 && proc.ExitCode != 1641)
+                        {
+                            errorMessage = "卸载程序返回非零退出码：" + proc.ExitCode.ToString();
                             return false;
                         }
                     }
@@ -724,6 +745,11 @@ namespace LiteUninstall
             }
         }
 
+        private static readonly Regex SafePackageFullNameRegex = new Regex(
+            @"^[A-Za-z0-9._\-]{1,255}$",
+            RegexOptions.Compiled
+        );
+
         private static bool RunUwpUninstall(InstalledApp app, out string errorMessage)
         {
             errorMessage = string.Empty;
@@ -733,11 +759,15 @@ namespace LiteUninstall
                 return false;
             }
 
+            string pkgName = app.PackageFullName ?? string.Empty;
+            if (!SafePackageFullNameRegex.IsMatch(pkgName))
+            {
+                errorMessage = "无效的商店应用包名称格式，已拒绝执行卸载。";
+                return false;
+            }
+
             try
             {
-                string escapedPkg = (app.PackageFullName ?? string.Empty).Replace("'", "''");
-                string psCommand = "Remove-AppxPackage -Package '" + escapedPkg + "' -ErrorAction Stop";
-
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -747,11 +777,12 @@ namespace LiteUninstall
                 {
                     psi.FileName = "powershell.exe";
                 }
-                psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + psCommand + "\"";
+                psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Remove-AppxPackage -Package $env:LU_PKG -ErrorAction Stop\"";
+                psi.EnvironmentVariables["LU_PKG"] = pkgName;
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardError = true;
-                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardOutput = false;
                 psi.StandardErrorEncoding = Encoding.UTF8;
 
                 using (Process proc = Process.Start(psi))
@@ -762,7 +793,12 @@ namespace LiteUninstall
                         return false;
                     }
                     string stderr = proc.StandardError.ReadToEnd();
-                    proc.WaitForExit();
+                    if (!proc.WaitForExit(120000))
+                    {
+                        try { proc.Kill(); } catch { }
+                        errorMessage = "卸载商店应用超时，请稍后重试。";
+                        return false;
+                    }
                     if (proc.ExitCode != 0)
                     {
                         errorMessage = string.IsNullOrEmpty(stderr)

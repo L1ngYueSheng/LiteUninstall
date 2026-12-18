@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -26,10 +28,39 @@ namespace LiteUninstall
             }
 
             bool startMinimized = HasArg(args, "--tray");
-            bool createdNew;
-            using (Mutex instanceMutex = new Mutex(true, MutexName, out createdNew))
+            bool waitForMutex = HasArg(args, "--elevated-wait");
+
+            Mutex instanceMutex = null;
+            bool hasMutex = false;
+            try
             {
-                if (!createdNew)
+                try
+                {
+                    MutexSecurity mSec = new MutexSecurity();
+                    SecurityIdentifier userSid = WindowsIdentity.GetCurrent().User;
+                    mSec.AddAccessRule(new MutexAccessRule(userSid, MutexRights.FullControl, AccessControlType.Allow));
+                    bool createdNew;
+                    instanceMutex = new Mutex(false, MutexName, out createdNew, mSec);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (!startMinimized)
+                    {
+                        SignalExistingInstance();
+                    }
+                    return;
+                }
+
+                try
+                {
+                    hasMutex = instanceMutex.WaitOne(waitForMutex ? 10000 : 0, false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    hasMutex = true;
+                }
+
+                if (!hasMutex)
                 {
                     if (!startMinimized)
                     {
@@ -49,10 +80,25 @@ namespace LiteUninstall
                     );
                 };
 
-                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName))
+                EventWaitHandleSecurity eSec = new EventWaitHandleSecurity();
+                SecurityIdentifier evtUserSid = WindowsIdentity.GetCurrent().User;
+                eSec.AddAccessRule(new EventWaitHandleAccessRule(evtUserSid, EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize, AccessControlType.Allow));
+                bool evtCreated;
+                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName, out evtCreated, eSec))
                 using (TrayAppContext ctx = new TrayAppContext(startMinimized, showEvent))
                 {
                     Application.Run(ctx);
+                }
+            }
+            finally
+            {
+                if (hasMutex && instanceMutex != null)
+                {
+                    try { instanceMutex.ReleaseMutex(); } catch { }
+                }
+                if (instanceMutex != null)
+                {
+                    instanceMutex.Dispose();
                 }
             }
         }
@@ -243,6 +289,8 @@ namespace LiteUninstall
         private readonly SynchronizationContext _uiSync;
         private RegisteredWaitHandle _wakeWaitHandle;
         private MainForm _mainForm;
+        private bool _disposed;
+        private bool _isExiting;
 
         public TrayAppContext(bool startMinimized, EventWaitHandle wakeEvent)
         {
@@ -269,7 +317,8 @@ namespace LiteUninstall
             _miElevate.Visible = !ConfigStore.IsAdministrator();
             _miElevate.Click += delegate
             {
-                if (ConfigStore.RestartAsAdministrator(startMinimized ? "--tray" : string.Empty))
+                string elevateArgs = (_mainForm != null && !_mainForm.IsDisposed) ? string.Empty : "--tray";
+                if (ConfigStore.RestartAsAdministrator(elevateArgs))
                 {
                     ExitApplication();
                 }
@@ -317,6 +366,10 @@ namespace LiteUninstall
 
         public void ShowMainWindow()
         {
+            if (_disposed || _isExiting)
+            {
+                return;
+            }
             if (_mainForm == null || _mainForm.IsDisposed)
             {
                 _mainForm = new MainForm(this, _config);
@@ -380,16 +433,32 @@ namespace LiteUninstall
 
         public void ExitApplication()
         {
+            if (_isExiting)
+            {
+                return;
+            }
+            _isExiting = true;
+            if (_notifyIcon != null)
+            {
+                _notifyIcon.Visible = false;
+            }
             ExitThread();
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !_disposed)
             {
+                _disposed = true;
                 if (_wakeWaitHandle != null)
                 {
-                    _wakeWaitHandle.Unregister(null);
+                    using (ManualResetEvent done = new ManualResetEvent(false))
+                    {
+                        if (_wakeWaitHandle.Unregister(done))
+                        {
+                            done.WaitOne(1000);
+                        }
+                    }
                     _wakeWaitHandle = null;
                 }
                 if (_mainForm != null && !_mainForm.IsDisposed)

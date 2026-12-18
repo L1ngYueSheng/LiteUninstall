@@ -57,19 +57,50 @@ namespace LiteUninstall
                 return true;
             }
 
+            string expanded = Environment.ExpandEnvironmentVariables(rawPath.Trim());
+            if (expanded.Length == 0 ||
+                expanded.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                expanded.StartsWith(@"\\.\", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            bool isUnc = expanded.StartsWith(@"\\", StringComparison.Ordinal);
+            bool isDriveAbs = expanded.Length >= 3 &&
+                char.IsLetter(expanded[0]) &&
+                expanded[1] == ':' &&
+                (expanded[2] == '\\' || expanded[2] == '/');
+            if (!isUnc && !isDriveAbs)
+            {
+                return true;
+            }
+
             string full;
             try
             {
-                full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(rawPath.Trim())).TrimEnd('\\');
+                full = Path.GetFullPath(expanded).TrimEnd('\\', '/');
+                if (full.Length == 2 && full[1] == ':')
+                {
+                    full += "\\";
+                }
             }
             catch
             {
                 return true;
             }
 
-            if (full.Length <= 3 || (full.Length == 2 && full[1] == ':'))
+            if (full.Length <= 3)
             {
                 return true;
+            }
+
+            if (full.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                string[] uncParts = full.TrimStart('\\').Split(new char[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+                if (uncParts.Length <= 2 || uncParts[1].EndsWith("$", StringComparison.Ordinal))
+                {
+                    return true;
+                }
             }
 
             string winDir = NormalizeDir(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
@@ -79,6 +110,39 @@ namespace LiteUninstall
             {
                 return true;
             }
+
+            string pf = NormalizeDir(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+            string pf86 = NormalizeDir(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+            string[] protectedSubtrees = new string[]
+            {
+                !string.IsNullOrEmpty(pf) ? Path.Combine(pf, "WindowsApps") : string.Empty,
+                !string.IsNullOrEmpty(pf) ? Path.Combine(pf, "ModifiableWindowsApps") : string.Empty,
+                !string.IsNullOrEmpty(pf86) ? Path.Combine(pf86, "WindowsApps") : string.Empty,
+                !string.IsNullOrEmpty(pf) ? Path.Combine(pf, @"Common Files\Microsoft Shared") : string.Empty,
+                !string.IsNullOrEmpty(pf86) ? Path.Combine(pf86, @"Common Files\Microsoft Shared") : string.Empty,
+                !string.IsNullOrEmpty(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData))
+                    ? Path.Combine(NormalizeDir(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)), "Package Cache")
+                    : string.Empty
+            };
+            for (int i = 0; i < protectedSubtrees.Length; i++)
+            {
+                string sub = NormalizeDir(protectedSubtrees[i]);
+                if (!string.IsNullOrEmpty(sub) &&
+                    (full.Equals(sub, StringComparison.OrdinalIgnoreCase) ||
+                     full.StartsWith(sub + "\\", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            string localAppData = NormalizeDir(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            string appDataParent = (!string.IsNullOrEmpty(localAppData) && Directory.GetParent(localAppData) != null)
+                ? NormalizeDir(Directory.GetParent(localAppData).FullName)
+                : string.Empty;
+            string userProfile = NormalizeDir(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            string usersRoot = (!string.IsNullOrEmpty(userProfile) && Directory.GetParent(userProfile) != null)
+                ? NormalizeDir(Directory.GetParent(userProfile).FullName)
+                : string.Empty;
 
             Environment.SpecialFolder[] specialFolders = new Environment.SpecialFolder[]
             {
@@ -106,16 +170,31 @@ namespace LiteUninstall
             for (int i = 0; i < specialFolders.Length; i++)
             {
                 string sp = NormalizeDir(Environment.GetFolderPath(specialFolders[i]));
-                if (!string.IsNullOrEmpty(sp) && full.Equals(sp, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrEmpty(sp) &&
+                    (full.Equals(sp, StringComparison.OrdinalIgnoreCase) ||
+                     sp.StartsWith(full + "\\", StringComparison.OrdinalIgnoreCase)))
                 {
                     return true;
                 }
             }
 
-            string localAppData = NormalizeDir(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            if (!string.IsNullOrEmpty(appDataParent) &&
+                (full.Equals(appDataParent, StringComparison.OrdinalIgnoreCase) ||
+                 appDataParent.StartsWith(full + "\\", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+            if (!string.IsNullOrEmpty(usersRoot) &&
+                (full.Equals(usersRoot, StringComparison.OrdinalIgnoreCase) ||
+                 full.Equals(Path.Combine(usersRoot, "Public"), StringComparison.OrdinalIgnoreCase) ||
+                 full.Equals(Path.Combine(usersRoot, "Default"), StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
             if (!string.IsNullOrEmpty(localAppData))
             {
-                string localLow = NormalizeDir(Path.Combine(Directory.GetParent(localAppData) != null ? Directory.GetParent(localAppData).FullName : localAppData, "LocalLow"));
+                string localLow = NormalizeDir(Path.Combine(!string.IsNullOrEmpty(appDataParent) ? appDataParent : localAppData, "LocalLow"));
                 if (full.Equals(localLow, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
@@ -130,9 +209,17 @@ namespace LiteUninstall
             string root = Path.GetPathRoot(full);
             if (!string.IsNullOrEmpty(root))
             {
+                if (full.Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
                 string rel = full.Substring(root.Length).Trim('\\');
                 string[] segs = rel.Split('\\');
                 if (segs.Length == 1 && ProtectedTopFolderNames.Contains(segs[0]))
+                {
+                    return true;
+                }
+                if (segs.Length == 2 && segs[0].Equals("users", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -141,7 +228,6 @@ namespace LiteUninstall
             string leaf = Path.GetFileName(full);
             if (!string.IsNullOrEmpty(leaf) && ProtectedLeafFolderNames.Contains(leaf))
             {
-                // Allow deleting a shortcut file named something if it's a .lnk, only protect directories/exact folder names
                 if (Directory.Exists(full))
                 {
                     return true;
@@ -169,6 +255,16 @@ namespace LiteUninstall
             }
 
             if (ProtectedRegPaths.Contains(norm))
+            {
+                return true;
+            }
+
+            if (norm.StartsWith(@"software\classes\", StringComparison.OrdinalIgnoreCase) ||
+                norm.StartsWith(@"software\policies\", StringComparison.OrdinalIgnoreCase) ||
+                norm.StartsWith(@"software\clients\", StringComparison.OrdinalIgnoreCase) ||
+                norm.StartsWith(@"software\wow6432node\classes\", StringComparison.OrdinalIgnoreCase) ||
+                norm.StartsWith(@"software\wow6432node\policies\", StringComparison.OrdinalIgnoreCase) ||
+                norm.StartsWith(@"software\wow6432node\clients\", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -202,6 +298,19 @@ namespace LiteUninstall
             return false;
         }
 
+        public static bool IsAllowedRegistryValueDeletion(RegistryHive hive, string subKey)
+        {
+            if ((hive != RegistryHive.CurrentUser && hive != RegistryHive.LocalMachine) || string.IsNullOrEmpty(subKey))
+            {
+                return false;
+            }
+            string norm = subKey.Trim().Trim('\\');
+            return norm.Equals(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", StringComparison.OrdinalIgnoreCase) ||
+                   norm.Equals(@"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", StringComparison.OrdinalIgnoreCase) ||
+                   norm.Equals(@"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", StringComparison.OrdinalIgnoreCase) ||
+                   norm.Equals(@"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static string NormalizeDir(string path)
         {
             if (string.IsNullOrEmpty(path))
@@ -222,9 +331,19 @@ namespace LiteUninstall
     internal static class LeftoverScanner
     {
         private static readonly Regex VersionSuffixRegex = new Regex(
-            @"(\s+v?\d+(\.\d+){1,3}.*$|\s*\((x64|x86|64-bit|32-bit|64位|32位)\)$)",
+            @"(\s+v?\d+(\.\d+){1,3}(\s*\([^)]*\))?|\s*\((x64|x86|64-bit|32-bit|64位|32位)\))+$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled
         );
+
+        private static readonly HashSet<string> SharedVendorNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "google", "adobe", "tencent", "mozilla", "jetbrains", "apple", "oracle",
+            "valve", "steam", "intel", "nvidia", "amd", "python", "java", "meta",
+            "bytedance", "alibaba", "baidu", "netease", "huawei", "autodesk", "unity",
+            "epic games", "epicgames", "git", "nodejs", "docker", "vmware", "virtualbox",
+            "samsung", "logitech", "razer", "corsair", "asus", "msi", "realtek",
+            "qualcomm", "broadcom"
+        };
 
         private static readonly HashSet<string> StopWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -235,7 +354,8 @@ namespace LiteUninstall
             "inc", "llc", "ltd", "corp", "corporation", "co", "company", "technologies",
             "technology", "systems", "studio", "labs", "group", "version", "ver",
             "x64", "x86", "win32", "win64", "amd64", "bin", "data", "common", "shared",
-            "system", "desktop", "online", "official", "chinese", "english", "edition"
+            "system", "desktop", "online", "official", "chinese", "english", "edition",
+            "git", "dev", "win", "net", "sdk", "log", "box", "one", "hub", "max", "api", "cli", "sql", "vpn", "pdf"
         };
 
         public static List<LeftoverItem> ScanLeftovers(
@@ -245,7 +365,7 @@ namespace LiteUninstall
             Action<string> onProgress)
         {
             List<LeftoverItem> results = new List<LeftoverItem>();
-            if (app == null)
+            if (app == null || app.IsNonRemovable)
             {
                 return results;
             }
@@ -256,24 +376,36 @@ namespace LiteUninstall
             List<string> appTokens = BuildAppTokens(app);
             List<string> pubTokens = BuildPublisherTokens(app.Publisher);
 
+            bool isStillInstalled = app.Category != AppCategory.StoreUwp && AppScanner.IsStillRegistered(app);
+            bool defaultSelected = forceIncludeUninstallKey || !isStillInstalled;
+
+            string safeInstallLoc = string.Empty;
+            if (app.Category != AppCategory.StoreUwp && !string.IsNullOrEmpty(app.InstallLocation))
+            {
+                string candidateLoc = app.InstallLocation.TrimEnd('\\');
+                if (!SafetyGuard.IsProtectedFilePath(candidateLoc))
+                {
+                    safeInstallLoc = candidateLoc;
+                }
+            }
+
             Report(onProgress, "正在检查安装目录...");
 
-            // 1. InstallLocation
-            if (!ct.IsCancellationRequested && !string.IsNullOrEmpty(app.InstallLocation))
+            // 1. InstallLocation (non-UWP and protected-checked only)
+            if (!ct.IsCancellationRequested && !string.IsNullOrEmpty(safeInstallLoc))
             {
-                string loc = app.InstallLocation.TrimEnd('\\');
-                if (Directory.Exists(loc) && !SafetyGuard.IsProtectedFilePath(loc) && !NativeMethods.IsReparsePoint(loc))
+                if (Directory.Exists(safeInstallLoc) && !NativeMethods.IsReparsePoint(safeInstallLoc))
                 {
-                    if (seenPaths.Add(loc))
+                    if (seenPaths.Add(safeInstallLoc))
                     {
                         int fc;
-                        long bytes = NativeMethods.CalculateDirectorySizeFast(loc, 10, 40000, out fc);
+                        long bytes = NativeMethods.CalculateDirectorySizeFast(safeInstallLoc, 10, 40000, out fc);
                         LeftoverItem item = new LeftoverItem();
                         item.Kind = LeftoverKind.Directory;
-                        item.Path = loc;
+                        item.Path = safeInstallLoc;
                         item.SizeBytes = bytes;
                         item.Reason = "程序安装目录";
-                        item.Selected = true;
+                        item.Selected = defaultSelected;
                         results.Add(item);
                     }
                 }
@@ -282,21 +414,27 @@ namespace LiteUninstall
             // 2. UWP AppData package folder
             if (!ct.IsCancellationRequested && app.Category == AppCategory.StoreUwp && !string.IsNullOrEmpty(app.PackageFamilyName))
             {
-                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                string uwpData = Path.Combine(localAppData, "Packages\\" + app.PackageFamilyName);
-                if (Directory.Exists(uwpData) && !SafetyGuard.IsProtectedFilePath(uwpData) && !NativeMethods.IsReparsePoint(uwpData))
+                string familyName = app.PackageFamilyName;
+                if (familyName.IndexOf('\\') < 0 && familyName.IndexOf('/') < 0 && !familyName.Contains(".."))
                 {
-                    if (seenPaths.Add(uwpData))
+                    string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    string packagesRoot = Path.GetFullPath(Path.Combine(localAppData, "Packages")).TrimEnd('\\');
+                    string uwpData = Path.GetFullPath(Path.Combine(packagesRoot, familyName));
+                    if (uwpData.StartsWith(packagesRoot + "\\", StringComparison.OrdinalIgnoreCase) &&
+                        Directory.Exists(uwpData) && !SafetyGuard.IsProtectedFilePath(uwpData) && !NativeMethods.IsReparsePoint(uwpData))
                     {
-                        int fc;
-                        long bytes = NativeMethods.CalculateDirectorySizeFast(uwpData, 8, 20000, out fc);
-                        LeftoverItem item = new LeftoverItem();
-                        item.Kind = LeftoverKind.Directory;
-                        item.Path = uwpData;
-                        item.SizeBytes = bytes;
-                        item.Reason = "商店应用本地数据目录";
-                        item.Selected = true;
-                        results.Add(item);
+                        if (seenPaths.Add(uwpData))
+                        {
+                            int fc;
+                            long bytes = NativeMethods.CalculateDirectorySizeFast(uwpData, 8, 20000, out fc);
+                            LeftoverItem item = new LeftoverItem();
+                            item.Kind = LeftoverKind.Directory;
+                            item.Path = uwpData;
+                            item.SizeBytes = bytes;
+                            item.Reason = "商店应用本地数据目录";
+                            item.Selected = defaultSelected;
+                            results.Add(item);
+                        }
                     }
                 }
             }
@@ -312,10 +450,10 @@ namespace LiteUninstall
                     : string.Empty;
                 string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
 
-                ScanMatchingSubDirs(appData, "AppData\\Roaming 数据残留", appTokens, pubTokens, seenPaths, results, ct);
-                ScanMatchingSubDirs(localAppData, "AppData\\Local 数据残留", appTokens, pubTokens, seenPaths, results, ct);
-                ScanMatchingSubDirs(localLow, "AppData\\LocalLow 数据残留", appTokens, pubTokens, seenPaths, results, ct);
-                ScanMatchingSubDirs(programData, "ProgramData 公共数据残留", appTokens, pubTokens, seenPaths, results, ct);
+                ScanMatchingSubDirs(appData, "AppData\\Roaming 数据残留", appTokens, pubTokens, defaultSelected, seenPaths, results, ct);
+                ScanMatchingSubDirs(localAppData, "AppData\\Local 数据残留", appTokens, pubTokens, defaultSelected, seenPaths, results, ct);
+                ScanMatchingSubDirs(localLow, "AppData\\LocalLow 数据残留", appTokens, pubTokens, defaultSelected, seenPaths, results, ct);
+                ScanMatchingSubDirs(programData, "ProgramData 公共数据残留", appTokens, pubTokens, defaultSelected, seenPaths, results, ct);
             }
 
             // 4. Start Menu & Desktop shortcuts
@@ -329,7 +467,7 @@ namespace LiteUninstall
                 };
                 for (int i = 0; i < menuRoots.Length; i++)
                 {
-                    ScanStartMenuRoot(menuRoots[i], appTokens, app.InstallLocation, seenPaths, results, ct);
+                    ScanStartMenuRoot(menuRoots[i], appTokens, safeInstallLoc, defaultSelected, seenPaths, results, ct);
                 }
 
                 string[] desktopRoots = new string[]
@@ -339,7 +477,7 @@ namespace LiteUninstall
                 };
                 for (int i = 0; i < desktopRoots.Length; i++)
                 {
-                    ScanShortcutFiles(desktopRoots[i], "桌面快捷方式残留", appTokens, app.InstallLocation, seenPaths, results);
+                    ScanShortcutFiles(desktopRoots[i], "桌面快捷方式残留", appTokens, safeInstallLoc, defaultSelected, seenPaths, results);
                 }
             }
 
@@ -348,9 +486,8 @@ namespace LiteUninstall
             {
                 Report(onProgress, "正在扫描注册表残留...");
 
-                // 5a. Own Uninstall key
-                if (app.Category != AppCategory.StoreUwp &&
-                    (forceIncludeUninstallKey || AppScanner.IsStillRegistered(app)))
+                // 5a. Own Uninstall key (only when force uninstalling)
+                if (app.Category != AppCategory.StoreUwp && forceIncludeUninstallKey)
                 {
                     if (!SafetyGuard.IsProtectedRegistryPath(app.RegistryHive, app.RegistrySubKeyPath, true))
                     {
@@ -373,15 +510,16 @@ namespace LiteUninstall
                 // 5b. Software\<App> or Software\<Publisher>\<App>
                 if (appTokens.Count > 0)
                 {
-                    ScanSoftwareRegistry(RegistryHive.CurrentUser, RegistryView.Registry64, "SOFTWARE", appTokens, pubTokens, seenReg, results, ct);
-                    ScanSoftwareRegistry(RegistryHive.LocalMachine, RegistryView.Registry64, "SOFTWARE", appTokens, pubTokens, seenReg, results, ct);
-                    ScanSoftwareRegistry(RegistryHive.LocalMachine, RegistryView.Registry32, "SOFTWARE", appTokens, pubTokens, seenReg, results, ct);
+                    ScanSoftwareRegistry(RegistryHive.CurrentUser, RegistryView.Registry64, "SOFTWARE", appTokens, pubTokens, defaultSelected, seenReg, results, ct);
+                    ScanSoftwareRegistry(RegistryHive.CurrentUser, RegistryView.Registry32, "SOFTWARE", appTokens, pubTokens, defaultSelected, seenReg, results, ct);
+                    ScanSoftwareRegistry(RegistryHive.LocalMachine, RegistryView.Registry64, "SOFTWARE", appTokens, pubTokens, defaultSelected, seenReg, results, ct);
+                    ScanSoftwareRegistry(RegistryHive.LocalMachine, RegistryView.Registry32, "SOFTWARE", appTokens, pubTokens, defaultSelected, seenReg, results, ct);
                 }
 
-                // 5c. App Paths & Run/RunOnce entries pointing inside InstallLocation
-                if (!string.IsNullOrEmpty(app.InstallLocation))
+                // 5c. App Paths & Run/RunOnce entries pointing inside verified safe InstallLocation
+                if (!string.IsNullOrEmpty(safeInstallLoc))
                 {
-                    ScanAppPathsAndRunKeys(app.InstallLocation, seenReg, results);
+                    ScanAppPathsAndRunKeys(safeInstallLoc, defaultSelected, seenReg, results);
                 }
             }
 
@@ -393,6 +531,7 @@ namespace LiteUninstall
             string reason,
             List<string> appTokens,
             List<string> pubTokens,
+            bool defaultSelected,
             HashSet<string> seenPaths,
             List<LeftoverItem> results,
             CancellationToken ct)
@@ -420,10 +559,14 @@ namespace LiteUninstall
 
                     if (MatchesAnyToken(name, appTokens))
                     {
-                        AddDirectoryLeftover(dir, reason, seenPaths, results);
+                        AddDirectoryLeftover(dir, reason, defaultSelected, seenPaths, results);
                     }
                     else if (pubTokens.Count > 0 && MatchesAnyToken(name, pubTokens))
                     {
+                        if (NativeMethods.IsReparsePoint(dir))
+                        {
+                            continue;
+                        }
                         // Check nested <Publisher>\<App>
                         try
                         {
@@ -433,7 +576,7 @@ namespace LiteUninstall
                                 string innerName = Path.GetFileName(innerDirs[j]);
                                 if (MatchesAnyToken(innerName, appTokens))
                                 {
-                                    AddDirectoryLeftover(innerDirs[j], reason, seenPaths, results);
+                                    AddDirectoryLeftover(innerDirs[j], reason, defaultSelected, seenPaths, results);
                                 }
                             }
                         }
@@ -450,7 +593,7 @@ namespace LiteUninstall
             }
         }
 
-        private static void AddDirectoryLeftover(string dir, string reason, HashSet<string> seenPaths, List<LeftoverItem> results)
+        private static void AddDirectoryLeftover(string dir, string reason, bool defaultSelected, HashSet<string> seenPaths, List<LeftoverItem> results)
         {
             if (SafetyGuard.IsProtectedFilePath(dir) || NativeMethods.IsReparsePoint(dir))
             {
@@ -468,7 +611,7 @@ namespace LiteUninstall
             item.Path = dir;
             item.SizeBytes = bytes;
             item.Reason = reason;
-            item.Selected = true;
+            item.Selected = defaultSelected;
             results.Add(item);
         }
 
@@ -476,6 +619,7 @@ namespace LiteUninstall
             string programsRoot,
             List<string> appTokens,
             string installLocation,
+            bool defaultSelected,
             HashSet<string> seenPaths,
             List<LeftoverItem> results,
             CancellationToken ct)
@@ -485,7 +629,7 @@ namespace LiteUninstall
                 return;
             }
 
-            ScanShortcutFiles(programsRoot, "开始菜单快捷方式残留", appTokens, installLocation, seenPaths, results);
+            ScanShortcutFiles(programsRoot, "开始菜单快捷方式残留", appTokens, installLocation, defaultSelected, seenPaths, results);
 
             try
             {
@@ -496,14 +640,18 @@ namespace LiteUninstall
                     {
                         break;
                     }
+                    if (NativeMethods.IsReparsePoint(dirs[i]))
+                    {
+                        continue;
+                    }
                     string dirName = Path.GetFileName(dirs[i]);
                     if (MatchesAnyToken(dirName, appTokens))
                     {
-                        AddDirectoryLeftover(dirs[i], "开始菜单目录残留", seenPaths, results);
+                        AddDirectoryLeftover(dirs[i], "开始菜单目录残留", defaultSelected, seenPaths, results);
                     }
                     else
                     {
-                        ScanShortcutFiles(dirs[i], "开始菜单快捷方式残留", appTokens, installLocation, seenPaths, results);
+                        ScanShortcutFiles(dirs[i], "开始菜单快捷方式残留", appTokens, installLocation, defaultSelected, seenPaths, results);
                     }
                 }
             }
@@ -518,13 +666,18 @@ namespace LiteUninstall
             string reason,
             List<string> appTokens,
             string installLocation,
+            bool defaultSelected,
             HashSet<string> seenPaths,
             List<LeftoverItem> results)
         {
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder) || NativeMethods.IsReparsePoint(folder))
             {
                 return;
             }
+
+            string safeInstallLoc = (!string.IsNullOrEmpty(installLocation) && !SafetyGuard.IsProtectedFilePath(installLocation))
+                ? installLocation.TrimEnd('\\')
+                : string.Empty;
 
             try
             {
@@ -534,11 +687,11 @@ namespace LiteUninstall
                     string lnkPath = lnks[i];
                     string baseName = Path.GetFileNameWithoutExtension(lnkPath);
                     bool matched = MatchesAnyToken(baseName, appTokens);
-                    if (!matched && !string.IsNullOrEmpty(installLocation))
+                    if (!matched && !string.IsNullOrEmpty(safeInstallLoc))
                     {
                         string target = TryReadShortcutTarget(lnkPath);
                         if (!string.IsNullOrEmpty(target) &&
-                            target.StartsWith(installLocation.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                            target.StartsWith(safeInstallLoc + "\\", StringComparison.OrdinalIgnoreCase))
                         {
                             matched = true;
                         }
@@ -552,7 +705,7 @@ namespace LiteUninstall
                         item.Path = lnkPath;
                         item.SizeBytes = fi.Exists ? fi.Length : 0;
                         item.Reason = reason;
-                        item.Selected = true;
+                        item.Selected = defaultSelected;
                         results.Add(item);
                     }
                 }
@@ -625,6 +778,7 @@ namespace LiteUninstall
             string softwareSubKey,
             List<string> appTokens,
             List<string> pubTokens,
+            bool defaultSelected,
             HashSet<string> seenReg,
             List<LeftoverItem> results,
             CancellationToken ct)
@@ -660,7 +814,7 @@ namespace LiteUninstall
                         string childPath = softwareSubKey + "\\" + name;
                         if (MatchesAnyToken(name, appTokens))
                         {
-                            AddRegistryKeyLeftover(hive, view, childPath, "软件配置注册表项", seenReg, results);
+                            AddRegistryKeyLeftover(hive, view, childPath, "软件配置注册表项", defaultSelected, seenReg, results);
                         }
                         else if (pubTokens.Count > 0 && MatchesAnyToken(name, pubTokens))
                         {
@@ -675,7 +829,7 @@ namespace LiteUninstall
                                 {
                                     if (MatchesAnyToken(inner[j], appTokens))
                                     {
-                                        AddRegistryKeyLeftover(hive, view, childPath + "\\" + inner[j], "发布者下软件配置注册表项", seenReg, results);
+                                        AddRegistryKeyLeftover(hive, view, childPath + "\\" + inner[j], "发布者下软件配置注册表项", defaultSelected, seenReg, results);
                                     }
                                 }
                             }
@@ -691,9 +845,14 @@ namespace LiteUninstall
 
         private static void ScanAppPathsAndRunKeys(
             string installLocation,
+            bool defaultSelected,
             HashSet<string> seenReg,
             List<LeftoverItem> results)
         {
+            if (string.IsNullOrEmpty(installLocation) || SafetyGuard.IsProtectedFilePath(installLocation))
+            {
+                return;
+            }
             string normLoc = installLocation.TrimEnd('\\') + "\\";
 
             RegistryHive[] hives = new RegistryHive[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine };
@@ -734,7 +893,7 @@ namespace LiteUninstall
                                             string sub = appPathsSub + "\\" + exes[i];
                                             if (!SafetyGuard.IsProtectedRegistryPath(hives[h], sub, true))
                                             {
-                                                AddRegistryKeyLeftoverForce(hives[h], views[v], sub, "App Paths 应用路径注册表", seenReg, results);
+                                                AddRegistryKeyLeftoverForce(hives[h], views[v], sub, "App Paths 应用路径注册表", defaultSelected, seenReg, results);
                                             }
                                         }
                                     }
@@ -783,7 +942,7 @@ namespace LiteUninstall
                                             item.ValueName = valNames[i];
                                             item.Path = FormatRegDisplayPath(hives[h], views[v], runSubs[r]) + " [" + valNames[i] + "]";
                                             item.Reason = "残留开机启动项";
-                                            item.Selected = true;
+                                            item.Selected = defaultSelected;
                                             results.Add(item);
                                         }
                                     }
@@ -804,6 +963,7 @@ namespace LiteUninstall
             RegistryView view,
             string subKey,
             string reason,
+            bool defaultSelected,
             HashSet<string> seenReg,
             List<LeftoverItem> results)
         {
@@ -811,7 +971,7 @@ namespace LiteUninstall
             {
                 return;
             }
-            AddRegistryKeyLeftoverForce(hive, view, subKey, reason, seenReg, results);
+            AddRegistryKeyLeftoverForce(hive, view, subKey, reason, defaultSelected, seenReg, results);
         }
 
         private static void AddRegistryKeyLeftoverForce(
@@ -819,6 +979,7 @@ namespace LiteUninstall
             RegistryView view,
             string subKey,
             string reason,
+            bool defaultSelected,
             HashSet<string> seenReg,
             List<LeftoverItem> results)
         {
@@ -834,7 +995,7 @@ namespace LiteUninstall
             item.RegistrySubKey = subKey;
             item.Path = FormatRegDisplayPath(hive, view, subKey);
             item.Reason = reason;
-            item.Selected = true;
+            item.Selected = defaultSelected;
             results.Add(item);
         }
 
@@ -946,6 +1107,12 @@ namespace LiteUninstall
                 }
                 else if (item.Kind == LeftoverKind.RegistryValue)
                 {
+                    if (!SafetyGuard.IsAllowedRegistryValueDeletion(item.RegistryHive, item.RegistrySubKey))
+                    {
+                        summary.FailedCount++;
+                        summary.Errors.Add("安全拦截受保护注册表值: " + item.Path);
+                        continue;
+                    }
                     string err;
                     if (DeleteRegistryValueSafely(item.RegistryHive, item.RegistryView, item.RegistrySubKey, item.ValueName, out err))
                     {
@@ -970,9 +1137,9 @@ namespace LiteUninstall
                 {
                     return false;
                 }
-                if (moveToRecycleBin && NativeMethods.MoveToRecycleBin(filePath))
+                if (moveToRecycleBin)
                 {
-                    return !File.Exists(filePath);
+                    return NativeMethods.MoveToRecycleBin(filePath) && !File.Exists(filePath);
                 }
 
                 FileAttributes attrs = File.GetAttributes(filePath);
@@ -997,9 +1164,9 @@ namespace LiteUninstall
                 {
                     return false;
                 }
-                if (moveToRecycleBin && NativeMethods.MoveToRecycleBin(dirPath))
+                if (moveToRecycleBin)
                 {
-                    return !Directory.Exists(dirPath);
+                    return NativeMethods.MoveToRecycleBin(dirPath) && !Directory.Exists(dirPath);
                 }
 
                 DeleteDirectoryRecursiveSafe(dirPath);
@@ -1138,24 +1305,25 @@ namespace LiteUninstall
             List<string> tokens = new List<string>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            AddCandidateToken(app.DisplayName, tokens, seen);
+            AddCandidateToken(app.DisplayName, tokens, seen, true);
             if (!string.IsNullOrEmpty(app.DisplayName))
             {
                 string stripped = VersionSuffixRegex.Replace(app.DisplayName, string.Empty).Trim();
-                AddCandidateToken(stripped, tokens, seen);
+                AddCandidateToken(stripped, tokens, seen, true);
             }
 
             if (!string.IsNullOrEmpty(app.RegistryKeyName) &&
                 !app.RegistryKeyName.StartsWith("{", StringComparison.Ordinal) &&
                 app.Category != AppCategory.StoreUwp)
             {
-                AddCandidateToken(app.RegistryKeyName, tokens, seen);
+                AddCandidateToken(app.RegistryKeyName, tokens, seen, true);
             }
 
-            if (!string.IsNullOrEmpty(app.InstallLocation))
+            if (!string.IsNullOrEmpty(app.InstallLocation) &&
+                !SafetyGuard.IsProtectedFilePath(app.InstallLocation))
             {
                 string leaf = Path.GetFileName(app.InstallLocation.TrimEnd('\\'));
-                AddCandidateToken(leaf, tokens, seen);
+                AddCandidateToken(leaf, tokens, seen, true);
             }
 
             return tokens;
@@ -1170,16 +1338,16 @@ namespace LiteUninstall
                 return tokens;
             }
 
-            AddCandidateToken(publisher, tokens, seen);
+            AddCandidateToken(publisher, tokens, seen, false);
             string[] parts = publisher.Split(new char[] { ',', '.', ' ', '-' }, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length > 0)
             {
-                AddCandidateToken(parts[0], tokens, seen);
+                AddCandidateToken(parts[0], tokens, seen, false);
             }
             return tokens;
         }
 
-        private static void AddCandidateToken(string raw, List<string> tokens, HashSet<string> seen)
+        private static void AddCandidateToken(string raw, List<string> tokens, HashSet<string> seen, bool filterSharedVendors)
         {
             if (string.IsNullOrEmpty(raw))
             {
@@ -1187,6 +1355,10 @@ namespace LiteUninstall
             }
             string cleaned = raw.Trim();
             if (cleaned.Length < 3 || StopWords.Contains(cleaned))
+            {
+                return;
+            }
+            if (filterSharedVendors && SharedVendorNames.Contains(cleaned))
             {
                 return;
             }

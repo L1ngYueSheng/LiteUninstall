@@ -127,9 +127,16 @@ namespace LiteUninstall
                 return string.Empty;
             }
 
-            if (Path.IsPathRooted(cleaned))
+            try
             {
-                return cleaned;
+                if (Path.IsPathRooted(cleaned))
+                {
+                    return cleaned;
+                }
+            }
+            catch
+            {
+                return string.Empty;
             }
 
             string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
@@ -234,12 +241,21 @@ namespace LiteUninstall
                 return false;
             }
 
-            // Normalize MSI installer invocations: MsiExec.exe /I{GUID} -> /X{GUID}
-            bool looksLikeMsi = app.IsWindowsInstaller ||
-                Path.GetFileName(fileName).Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase) ||
-                Path.GetFileName(fileName).Equals("msiexec", StringComparison.OrdinalIgnoreCase);
+            string fileLeaf;
+            try
+            {
+                fileLeaf = Path.GetFileName(fileName);
+            }
+            catch
+            {
+                return false;
+            }
 
-            if (looksLikeMsi)
+            // Only normalize MSI installer flags when invoking msiexec itself
+            bool isMsiExec = fileLeaf.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase) ||
+                fileLeaf.Equals("msiexec", StringComparison.OrdinalIgnoreCase);
+
+            if (isMsiExec)
             {
                 string productGuid = ExtractMsiProductCode(arguments);
                 if (string.IsNullOrEmpty(productGuid))
@@ -249,17 +265,20 @@ namespace LiteUninstall
 
                 if (!string.IsNullOrEmpty(productGuid))
                 {
-                    if (arguments.IndexOf("/I", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (Regex.IsMatch(arguments, @"(?:^|\s)[/-][Ii](?=\s|\{|"")", RegexOptions.IgnoreCase))
                     {
-                        arguments = Regex.Replace(arguments, @"/[Ii]\s*", "/X", RegexOptions.IgnoreCase);
+                        arguments = Regex.Replace(arguments, @"(?:^|\s)[/-][Ii]\s*", " /X", RegexOptions.IgnoreCase).Trim();
                     }
-                    else if (arguments.IndexOf("/X", StringComparison.OrdinalIgnoreCase) < 0)
+                    else if (!Regex.IsMatch(arguments, @"(?:^|\s)[/-][Xx](?=\s|\{|"")", RegexOptions.IgnoreCase))
                     {
                         arguments = "/X" + productGuid + (arguments.Length > 0 ? " " + arguments : string.Empty);
                     }
 
-                    if (quiet && arguments.IndexOf("/qn", StringComparison.OrdinalIgnoreCase) < 0 &&
-                        arguments.IndexOf("/quiet", StringComparison.OrdinalIgnoreCase) < 0)
+                    if (quiet &&
+                        arguments.IndexOf("/qn", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        arguments.IndexOf("-qn", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        arguments.IndexOf("/quiet", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        arguments.IndexOf("-quiet", StringComparison.OrdinalIgnoreCase) < 0)
                     {
                         arguments = arguments + " /qn /norestart";
                     }
